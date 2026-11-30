@@ -1,0 +1,88 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish macOS Release
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Determine release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run test suite
+        run: swift test
+
+      - name: Build Universal DiskBloom.app, ZIP, and DMG
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          UNIVERSAL: "1"
+          PACKAGE_RELEASE: "1"
+          INSTALL_TO_APPLICATIONS: "0"
+        run: ./scripts/bundle.sh
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ZIP="dist/DiskBloom-v${VERSION}-macOS-universal.zip"
+          DMG="dist/DiskBloom-v${VERSION}-macOS-universal.dmg"
+          SUMS="dist/SHA256SUMS.txt"
+
+          cat > /tmp/release-notes.md <<'EOF'
+          ## DiskBloom __TAG__
+
+          A modern, native macOS SwiftUI storage visualizer (macOS 15+, Universal Apple Silicon + Intel).
+
+          ### Highlights
+          - **Interactive Visualizations**: Concentric **Sunburst** (with adjustable ring depth and File Type vs Spectrum modes), **Squarified Treemap**, and **Breakdown Analytics** (category composition, size tiers, and Top 25 Largest Files).
+          - **Live Filtering**: Filter across all charts and the sidebar simultaneously by file category, size preset or custom MB range, hidden files, and search (name, folder, or `.ext`).
+          - **Safe Collector Cleanup**: Stage files and folders with automatic parent/child deduplication and macOS system-path guards, then **Move to Trash** (default, reversible) or **Delete Permanently** with confirmation.
+          - **Live Disk Telemetry**: Persistent hosting-volume free-space pill and detailed Used / Purgeable / Free popover across every view.
+          - **Native macOS UX**: Quick Look (`Space` / `⌘Y`), Reveal in Finder (`⌘⇧R`), drag-and-drop folder scanning, and APFS-aware parallel scanning.
+
+          ### Installation
+          1. Download `DiskBloom-v__VERSION__-macOS-universal.dmg` (drag **DiskBloom** into **Applications**) or `DiskBloom-v__VERSION__-macOS-universal.zip`.
+          2. Because this open-source build is ad-hoc signed (not notarized with a paid Apple Developer ID), if macOS Gatekeeper warns on first launch, run:
+             ```bash
+             xattr -dr com.apple.quarantine /Applications/DiskBloom.app
+             ```
+             or right-click **DiskBloom.app → Open**.
+          EOF
+
+          sed -i '' "s/__TAG__/${TAG}/g; s/__VERSION__/${VERSION}/g" /tmp/release-notes.md
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP}" "${DMG}" "${SUMS}" --clobber
+          else
+            gh release create "${TAG}" "${ZIP}" "${DMG}" "${SUMS}" \
+              --title "DiskBloom ${TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi

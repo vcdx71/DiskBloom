@@ -4,16 +4,31 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="DiskBloom"
 BUNDLE_ID="com.vcdx71.DiskBloom"
-VERSION="1.0.0"
+VERSION="${VERSION:-1.0.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-1}"
 BUILD_DIR="${REPO_ROOT}/dist"
 APP_BUNDLE="${BUILD_DIR}/${APP_NAME}.app"
 INSTALL_TO_APPLICATIONS="${INSTALL_TO_APPLICATIONS:-1}"
+UNIVERSAL="${UNIVERSAL:-0}"
+PACKAGE_RELEASE="${PACKAGE_RELEASE:-0}"
 
-echo "==> Building ${APP_NAME} (release)..."
 cd "${REPO_ROOT}"
-swift build -c release --product "${APP_NAME}"
 
-BIN_PATH="$(swift build -c release --show-bin-path)/${APP_NAME}"
+BUILD_ARGS=(-c release --product "${APP_NAME}")
+ARCH_LABEL="$(uname -m)"
+if [[ "${UNIVERSAL}" == "1" ]]; then
+  BUILD_ARGS+=(--arch arm64 --arch x86_64)
+  ARCH_LABEL="universal"
+fi
+
+echo "==> Building ${APP_NAME} v${VERSION} (${ARCH_LABEL})..."
+swift build "${BUILD_ARGS[@]}"
+
+SHOW_BIN_ARGS=(-c release --show-bin-path)
+if [[ "${UNIVERSAL}" == "1" ]]; then
+  SHOW_BIN_ARGS+=(--arch arm64 --arch x86_64)
+fi
+BIN_PATH="$(swift build "${SHOW_BIN_ARGS[@]}")/${APP_NAME}"
 if [[ ! -f "${BIN_PATH}" ]]; then
   echo "Error: Built executable not found at ${BIN_PATH}" >&2
   exit 1
@@ -60,7 +75,7 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>
@@ -77,6 +92,34 @@ EOF
 
 echo "==> Ad-hoc codesigning ${APP_BUNDLE}..."
 codesign --force --deep --sign - "${APP_BUNDLE}"
+codesign --verify --deep --strict "${APP_BUNDLE}"
+
+if [[ "${PACKAGE_RELEASE}" == "1" ]]; then
+  ZIP_PATH="${BUILD_DIR}/${APP_NAME}-v${VERSION}-macOS-${ARCH_LABEL}.zip"
+  DMG_PATH="${BUILD_DIR}/${APP_NAME}-v${VERSION}-macOS-${ARCH_LABEL}.dmg"
+  DMG_STAGE="${BUILD_DIR}/dmg-stage"
+
+  echo "==> Packaging ${ZIP_PATH}..."
+  rm -f "${ZIP_PATH}" "${DMG_PATH}" "${BUILD_DIR}/SHA256SUMS.txt"
+  ditto -c -k --sequesterRsrc --keepParent "${APP_BUNDLE}" "${ZIP_PATH}"
+
+  echo "==> Packaging ${DMG_PATH}..."
+  rm -rf "${DMG_STAGE}"
+  mkdir -p "${DMG_STAGE}"
+  cp -R "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
+  ln -s /Applications "${DMG_STAGE}/Applications"
+  hdiutil create \
+    -volname "${APP_NAME} ${VERSION}" \
+    -srcfolder "${DMG_STAGE}" \
+    -ov \
+    -format UDZO \
+    "${DMG_PATH}"
+  rm -rf "${DMG_STAGE}"
+
+  (cd "${BUILD_DIR}" && shasum -a 256 "$(basename "${ZIP_PATH}")" "$(basename "${DMG_PATH}")" > SHA256SUMS.txt)
+  echo "✅ Packaged release assets:"
+  ls -lh "${ZIP_PATH}" "${DMG_PATH}" "${BUILD_DIR}/SHA256SUMS.txt"
+fi
 
 if [[ "${INSTALL_TO_APPLICATIONS}" == "1" ]]; then
   TARGET="/Applications/${APP_NAME}.app"
